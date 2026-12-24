@@ -31,6 +31,13 @@ type TestData struct {
 	// called for, so a test can assert that a container dockwatch failed to stop
 	// was not started again.
 	StartedContainers []string
+	// StartErrors maps a container name to the error its start should return. The
+	// mock then returns "failed-replacement" as the ID of the half-created container.
+	StartErrors map[string]error
+	// StoppedContainers records the ID of every container that was stopped.
+	StoppedContainers []t.ContainerID
+	// Renames records every rename as "<id> -> <new name>", in order.
+	Renames []string
 }
 
 // TriedToRemoveImage is a test helper function to check whether RemoveImageByID has been called
@@ -68,17 +75,22 @@ func (client MockClient) StopContainer(c t.Container, _ time.Duration) error {
 	if c.Name() == client.TestData.NameOfContainerToKeep {
 		return errors.New("tried to stop the instance we want to keep")
 	}
+	client.TestData.StoppedContainers = append(client.TestData.StoppedContainers, c.ID())
 	return nil
 }
 
 // StartContainer is a mock method that records which containers were started
 func (client MockClient) StartContainer(c t.Container) (t.ContainerID, error) {
 	client.TestData.StartedContainers = append(client.TestData.StartedContainers, c.Name())
+	if err, ok := client.TestData.StartErrors[c.Name()]; ok {
+		return "failed-replacement", err
+	}
 	return "", nil
 }
 
-// RenameContainer is a mock method
-func (client MockClient) RenameContainer(_ t.Container, _ string) error {
+// RenameContainer is a mock method that records the rename
+func (client MockClient) RenameContainer(c t.Container, name string) error {
+	client.TestData.Renames = append(client.TestData.Renames, fmt.Sprintf("%s -> %s", c.ID(), name))
 	return nil
 }
 
@@ -88,8 +100,14 @@ func (client MockClient) RemoveImageByID(_ t.ImageID) error {
 	return nil
 }
 
-// GetContainer is a mock method
-func (client MockClient) GetContainer(_ t.ContainerID) (t.Container, error) {
+// GetContainer is a mock method returning the container with the given ID, or the
+// first one if there is no match
+func (client MockClient) GetContainer(id t.ContainerID) (t.Container, error) {
+	for _, c := range client.TestData.Containers {
+		if c.ID() == id {
+			return c, nil
+		}
+	}
 	return client.TestData.Containers[0], nil
 }
 
