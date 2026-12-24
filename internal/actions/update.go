@@ -2,6 +2,8 @@ package actions
 
 import (
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/fugginold/dockwatch/internal/util"
 	"github.com/fugginold/dockwatch/pkg/container"
@@ -242,7 +244,8 @@ func restartStaleContainer(container types.Container, client container.Client, p
 	// start the new one while the old one is still running. This prevents us
 	// from re-using the same container name so we first rename the current
 	// instance so that the new one can adopt the old name.
-	if container.IsDockwatch() {
+	// Without a restart there is no new instance to take over the name.
+	if container.IsDockwatch() && !params.NoRestart {
 		if err := client.RenameContainer(container, util.RandName()); err != nil {
 			log.Error(err)
 			return nil
@@ -252,12 +255,35 @@ func restartStaleContainer(container types.Container, client container.Client, p
 	if !params.NoRestart {
 		if newContainerID, err := client.StartContainer(container); err != nil {
 			log.Error(err)
+			if container.IsDockwatch() {
+				rollbackSelfUpdate(container, newContainerID, client)
+			}
 			return err
 		} else if container.ToRestart() && params.LifecycleHooks {
 			lifecycle.ExecutePostUpdateCommand(client, newContainerID)
 		}
 	}
 	return nil
+}
+
+// rollbackSelfUpdate gives the running dockwatch instance its name back after its
+// replacement failed to start. Otherwise it keeps the temporary random name, and every
+// later self-update passes that name on. The failed replacement holds the original
+// name, so it has to be removed first.
+func rollbackSelfUpdate(current types.Container, replacementID types.ContainerID, client container.Client) {
+	if replacementID != "" {
+		replacement, err := client.GetContainer(replacementID)
+		if err == nil {
+			err = client.StopContainer(replacement, 10*time.Second)
+		}
+		if err != nil {
+			log.WithError(err).Warn("Could not remove the failed dockwatch replacement")
+		}
+	}
+
+	if err := client.RenameContainer(current, strings.TrimPrefix(current.Name(), "/")); err != nil {
+		log.WithError(err).Errorf("Could not restore the name %s after a failed self-update", current.Name())
+	}
 }
 
 // UpdateImplicitRestart iterates through the passed containers, setting the

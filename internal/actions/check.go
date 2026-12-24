@@ -3,8 +3,10 @@ package actions
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/fugginold/dockwatch/internal/util"
 	"github.com/fugginold/dockwatch/pkg/container"
 	"github.com/fugginold/dockwatch/pkg/filters"
 	"github.com/fugginold/dockwatch/pkg/sorter"
@@ -58,11 +60,43 @@ func CheckForMultipleDockwatchInstances(client container.Client, cleanup bool, s
 	return cleanupExcessDockwatchs(containers, client, cleanup)
 }
 
+// reclaimName moves the proper container name to the instance being kept if that one is
+// stuck with a temporary self-update name. It runs before anything is stopped because
+// the instance doing the cleanup can be among those being stopped. Failing to rename is
+// only logged: a wrong name must not keep dockwatch from starting.
+func reclaimName(keep types.Container, excess []types.Container, client container.Client) {
+	if !util.IsRandName(keep.Name()) {
+		return
+	}
+
+	// Sorted by creation date, so walk backwards to prefer the most recent name.
+	for i := len(excess) - 1; i >= 0; i-- {
+		old := excess[i]
+		if util.IsRandName(old.Name()) {
+			continue
+		}
+
+		name := strings.TrimPrefix(old.Name(), "/")
+		if err := client.RenameContainer(old, util.RandName()); err != nil {
+			log.WithError(err).Warnf("Could not free the container name %s", name)
+			return
+		}
+		if err := client.RenameContainer(keep, name); err != nil {
+			log.WithError(err).Warnf("Could not restore the container name %s", name)
+			return
+		}
+		log.Infof("Restored the container name %s", name)
+		return
+	}
+}
+
 func cleanupExcessDockwatchs(containers []types.Container, client container.Client, cleanup bool) error {
 	var stopErrors int
 
 	sort.Sort(sorter.ByCreated(containers))
 	allContainersExceptLast := containers[0 : len(containers)-1]
+
+	reclaimName(containers[len(containers)-1], allContainersExceptLast, client)
 
 	for _, c := range allContainersExceptLast {
 		if err := client.StopContainer(c, 10*time.Minute); err != nil {
